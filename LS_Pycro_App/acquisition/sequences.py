@@ -268,7 +268,8 @@ class TimeSampAcquisition():
         self._acquire_time_points(start_region)
 
     def _acquire_time_points(self, start_region):
-        self._sequence_helpers._move_to_region(start_region)
+        #No move to start_region before the first time point: _acquire_regions() moves to each region,
+        #including this one, first thing, so a move here only repeated it (~0.6 s).
         for time_point in range(self._acq_settings.num_time_points):
             start_time = self._time_point_helpers._get_time()
             self._time_point_helpers._update_time_point_num(time_point)
@@ -332,7 +333,7 @@ class SampTimeAcquisition():
                 break
             fish = self._sequence_helpers._acq_settings.fish_list[fish_num]
             self._sequence_helpers._update_fish_num(fish_num)
-            self._sequence_helpers._move_to_region(start_region)
+            #No move to start_region here: _acquire_regions() moves to it first thing (see TimeSampAcquisition).
             self._acquire_time_points(fish, start_region)
             self._sequence_helpers._acquire_end_videos([fish_num])
             fish_num += 1

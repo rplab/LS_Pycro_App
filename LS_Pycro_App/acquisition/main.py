@@ -157,15 +157,15 @@ class CLSAcquisition(Acquisition, HardwareAcquisition):
         return sequences[self._adv_settings.acq_order](self._acq_settings, self._acq_gui, self._acq_directory, self._abort_flag)
         
     def _init_hardware(self):
+        #No PLC set-up here: ZStack/DeconZStack._initialize_z_stack() set the PLC for z-stack immediately
+        #before every scan, so an acquisition-level Plc.set_for_z_stack() only repeated that (~0.6 s).
+        #Snaps and videos don't use the z-stack PLC state (single-camera: internal trigger; dual-camera and
+        #LSRM: they set continuous pulses themselves in _pre_acquisition_hardware_init()).
         self._init_galvo()
-        self._init_plc()
 
     def _init_galvo(self):
         if Galvo:
             Galvo.set_dslm_mode()
-
-    def _init_plc(self):
-        Plc.set_for_z_stack(self._acq_settings.get_first_step_size(), self._adv_settings.z_stack_stage_speed)
 
     def _reset_hardware(self):
         #set PLC to pulse continuously to send signal to camera in case it's frozen
