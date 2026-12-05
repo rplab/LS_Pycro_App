@@ -18,6 +18,19 @@ from LS_Pycro_App.views.py.htls_hardware_dialog import Ui_HTLSHardwareDialog
 from LS_Pycro_App.views.py.wil_main_window import Ui_WilMainWindow
 
 
+def _disable_enter_buttons(dialog: QtWidgets.QDialog):
+    """
+    In a QDialog, pressing Enter "clicks" the default button, and when none is set explicitly Qt uses the
+    first push button with autoDefault (on by default in dialogs). In dialogs with text fields this made
+    Enter fire an arbitrary button: in GalvoDialog, typing a focus value and pressing Enter shifted the
+    offset by +0.1 V (offset_big_pos_button); in AcqRegionsDialog it would press set_region_button.
+    Values in these dialogs are applied as they are typed, so Enter needs to do nothing.
+    """
+    for button in dialog.findChildren(QtWidgets.QPushButton):
+        button.setAutoDefault(False)
+        button.setDefault(False)
+
+
 class AbortDialog(Ui_AbortDialog, QtWidgets.QDialog):
     def __init__(self):
         super().__init__()
@@ -61,18 +74,21 @@ class AcqRegionsDialog(Ui_AcqRegionsDialog, QtWidgets.QDialog):
     def __init__(self):
         super().__init__()
         self.setupUi(self)
+        _disable_enter_buttons(self)
 
 
 class AcqSettingsDialog(Ui_AcqSettingsDialog, QtWidgets.QDialog):
     def __init__(self):
         super().__init__()
         self.setupUi(self)
+        _disable_enter_buttons(self)
 
 
 class AdvSettingsDialog(Ui_AdvSettingsDialog, QtWidgets.QDialog):
     def __init__(self):
         super().__init__()
         self.setupUi(self)
+        _disable_enter_buttons(self)
 
 
 class BrowseDialog(QtWidgets.QFileDialog):
@@ -84,6 +100,7 @@ class GalvoDialog(Ui_GalvoDialog, QtWidgets.QDialog):
     def __init__(self):
         super().__init__()
         self.setupUi(self)
+        _disable_enter_buttons(self)
 
 
 class HTLSAcqDialog(Ui_HTLSAcqDialog, QtWidgets.QDialog):
@@ -112,18 +129,21 @@ class HTLSAcqSettingsDialog(Ui_HTLSAcqSettingsDialog, QtWidgets.QDialog):
     def __init__(self):
         super().__init__()
         self.setupUi(self)
+        _disable_enter_buttons(self)
 
 
 class HTLSAcqRegionsDialog(Ui_HTLSAcqRegionsDialog, QtWidgets.QDialog):
     def __init__(self):
         super().__init__()
         self.setupUi(self)
+        _disable_enter_buttons(self)
 
 
 class HTLSAdvSettingsDialog(Ui_HTLSAdvSettingsDialog, QtWidgets.QDialog):
     def __init__(self):
         super().__init__()
         self.setupUi(self)
+        _disable_enter_buttons(self)
 
 
 class HTLSMainWindow(Ui_HTLSMainWindow, QtWidgets.QMainWindow):
@@ -148,6 +168,7 @@ class HTLSHardwareDialog(Ui_HTLSHardwareDialog, QtWidgets.QDialog):
     def __init__(self):
         super().__init__()
         self.setupUi(self)
+        _disable_enter_buttons(self)
 
 
 class WilMainWindow(Ui_WilMainWindow, QtWidgets.QMainWindow):
