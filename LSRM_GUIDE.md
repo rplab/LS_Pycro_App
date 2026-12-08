@@ -6,7 +6,7 @@ December 4, 2026
 
 Confocal line detection: the Hamamatsu camera exposes only a narrow band of rows that moves down the sensor, and the galvo sweeps the beam down the sample in step with it. Light that reaches the camera outside the band (scattered excitation, fluorescence excited by the scattered halo, out-of-focus haze) is rejected. Light from the beam itself is collected in full *if the band contains the beam*: each row sees the beam pass once per frame, about the same light per frame as in normal DSLM at the same frame rate.
 
-This guide explains the timing, the settings, how to set the mode up on the microscope, and how to read a bad image. Code: `models/galvo_settings.py` (timing), `hardware/galvo.py` (waveform, checks), `hardware/camera.py` (`Hamamatsu.set_lsrm_mode`), `controllers/galvo_controller.py` (dialog), `acquisition/imaging.py` (acquisitions).
+This guide explains the timing, the settings, how to set the mode up on the microscope, and how to read a bad image. For the principle, the original implementation and example images (beads, fish), see Jonah Sokoloff's write-up "Confocal Slit Detection (Light Sheet Readout Mode)" (Parthasarathy Lab, 2022, updated 2024). Code: `models/galvo_settings.py` (timing), `hardware/galvo.py` (waveform, checks), `hardware/camera.py` (`Hamamatsu.set_lsrm_mode`), `controllers/galvo_controller.py` (dialog), `acquisition/imaging.py` (acquisitions).
 
 ## 1. How the timing works
 
@@ -51,7 +51,7 @@ Galvo dialog, scan mode "Lightsheet Readout Mode":
 | Scanning (unchecked) | Beam parked at *Position*; camera in normal (area) mode with live view. Used to place the beam and set the limits. |
 | Scanning (checked) | Camera in lightsheet readout; PLC pulses at *Framerate*; galvo sweeps. Live view is restarted. |
 | Position `<` `>` / `<<` `>>` | Moves the parked beam by 0.01 / 0.1 V (about 22 / 220 rows). Typed values take 3 decimals (0.001 V ≈ 2 rows). Lower voltage moves the beam up the image. |
-| Lower Limit / Upper Limit, *Set* | *Set* copies the current Position. Values can also be typed. Lower = first row read out (top), Upper = last row (bottom). Swapping them sweeps bottom to top (for a camera reading out bottom to top). |
+| Lower Limit / Upper Limit, *Set* | *Set* copies the current Position; the limit boxes can't be typed into. Lower = beam on the first row read out (top edge), Upper = beam on the last row (bottom edge). Setting Lower at the bottom and Upper at the top sweeps bottom to top (for a camera reading out bottom to top). |
 | Framerate `<` `>` | *f*, 1–40 frames/s. Changes Δt, so the camera is reconfigured. |
 | Number of Lines | *n*, 1–80. |
 | Laser Delay `<` `>` | Delay of the galvo sweep (0.01 ms steps); sets the trim (see above). Up to 20 ms can be typed. |
@@ -72,47 +72,36 @@ HamamatsuHam_DCAM lightsheet readout: direction ...; line interval requested 15.
 
 Warnings flag a negative margin, scan limits far from the expected span (about 0.92 V), and a camera line interval that differs from the requested one by more than half the band over a frame. The camera shows the line interval only to 0.1 µs, so drifts under about ±9 rows per frame cannot be detected this way.
 
-## 3. What the 4 Dec 2026 beam data say
+## 3. What the beam measurements say (4 and 8 Dec 2026)
 
-From stationary-beam images (Beam mapping deconvolution project, `data/analysis/scatter_4Dec2026/`):
+From stationary-beam images in water (Beam mapping deconvolution project, `data/analysis/scatter_4Dec2026/` and `data/analysis/beam_tests_8Dec2026/`):
 
-- **Galvo calibration:** 0.437–0.451 mV per row (in-fish beam positions at five offsets; the code's nominal value is 0.45 mV). In water the beam was at row ≈ 925 for −1.270 V, so the **starting limits are about Lower ≈ −1.68 V, Upper ≈ −0.77 V** (uncertain by about ±0.02 V, i.e. ±45 rows; verify as in section 4).
-- **In-plane tilt:** in water the beam's centre row changes by about +5 to +15 rows from the left to the right edge of the image (≈ 0.25°). This is small enough for *n* ≥ 30.
-- **Focus coupling:** changing the focus voltage moves the beam by about 2 rows per 0.01 V in y.
-- **Pointing:** stable within about ±5 rows over a 54-frame sweep, apart from the first frame (10–13 rows off).
-- **Beam width in y — the main obstacle.** The stationary beam image in water had σ = 7.5–14 µm (FWHM 17–33 µm, 110–200 rows), with no narrow core; in 2021 a fluorescent-medium image gave FWHM ≈ 4 µm. The fraction of a Gaussian beam inside a centred band is:
-
-  | beam | *n* = 20 | 30 | 40 | 60 | 80 |
-  |---|---:|---:|---:|---:|---:|
-  | σ 7.5 µm (46 rows) | 0.17 | 0.25 | 0.34 | 0.48 | 0.61 |
-  | σ 14 µm (86 rows) | 0.09 | 0.14 | 0.18 | 0.27 | 0.36 |
-  | FWHM 6.5 µm (40 rows) | 0.44 | 0.62 | 0.76 | 0.92 | 0.98 |
-  | FWHM 4 µm (25 rows) | 0.66 | 0.85 | 0.94 | 1.00 | 1.00 |
-
-  With the beam as it was on 4 Dec, LSRM would discard most of the in-focus fluorescence. Narrow the beam in y first (the z-response in the fish was σ 2.4–5.6 µm, so the beam is probably not round).
+- **Galvo calibration:** 0.437–0.451 mV per row (the code's nominal value is 0.45 mV), so Upper − Lower should come out at about 0.90–0.92 V. On 8 Dec the beam was at row ≈ 959 for −1.270 V, so expect Lower ≈ −1.70 V and Upper ≈ −0.79 V.
+- **Beam width (8 Dec, after realignment):** at 488 nm the in-focus beam is σ ≈ 1.9 µm (FWHM 4.4–4.9 µm, about 28–30 rows) at the centre of the field and σ 3.4–3.6 µm at the edges. A centred band holds about 69% of the in-focus light at 30 rows, 80% at 40 rows and 90% at 60 rows (mid-field, measured); before the realignment (4 Dec, σ 7.5–14 µm) a 30-row band held only 14–25%. **Start with *n* ≈ 40.**
+- **Beam parallel to the rows:** within 2 rows across the field at 488 nm (8 Dec); 10–27 rows at 458, 561 and 594 nm, which were not realigned.
+- **Other wavelengths:** the waist moves ~150 µm along the beam from 458 to 594 nm and 594 nm sits ~8 µm higher in y, so the delay and band found at 488 nm may need checking at other wavelengths.
 
 ## 4. Setting up (fluorescein or another uniform dye)
 
+Use a uniformly fluorescent sample: dilute fluorescein in the chamber, or a fluorescent gel block. Scattered light from water is too weak and too variable (debris) to judge the delay (tried 8 Dec 2026).
+
+
 1. **Check the beam.** Scanning off, beam parked mid-field. Measure the beam's y-FWHM in rows (pixel 0.1625 µm) at the centre and both ends in x. Aim for ≲ 40 rows (6.5 µm).
-2. **Calibrate the limits (two-point method).** Park the beam at two positions about 0.6 V apart, e.g. −1.5 and −0.9 V. In each image, find the beam's centre row (*r*₁, *r*₂) in the middle columns. Then
-
-   *s* = (*V*₂ − *V*₁)/(*r*₂ − *r*₁) (V per row), Lower = *V*₁ − *r*₁·*s*, Upper = *V*₁ + (2047 − *r*₁)·*s*.
-
-   Type Lower and Upper into the dialog. This is more accurate than placing the beam by eye on the edge rows, where half of it is off the chip. Expect *s* ≈ 0.44–0.45 mV and Upper − Lower ≈ 0.90–0.92 V.
+2. **Set the limits.** Move the parked beam (Position) until it sits on the top edge of the image and press *Set* by Lower Limit; then move it to the bottom edge and press *Set* by Upper Limit. Place the beam's centre on the edge row: type Position values with 3 decimals (0.001 V ≈ 2 rows) rather than using the 0.01 V buttons (22 rows). Check that Upper − Lower is about 0.90–0.92 V; the log warns if it is far off.
 3. **Choose the number of lines:** about 1.5× the beam FWHM in rows (≈ 92% of the in-focus light passes). Smaller *n* rejects more scattered light but clips the beam.
 4. **Turn Scanning on.** Read the two log lines (direction, line interval, margin).
 5. **Delay scan.** Record the mean intensity of a central region of interest while stepping the Laser Delay over about ±20 lines around the computed value (at 30 frames/s, 0.01 ms = 0.64 lines). The curve is the beam's y-profile convolved with the band. Set the delay at the curve's centre (midpoint of the half-maximum points), not at a noisy peak.
-6. **Check uniformity.** Repeat the delay scan on regions of interest at the top and at the bottom of the image. If the best delay at the bottom is Δ lines *larger* than at the top, the span is Δ rows too large: move Upper toward Lower by Δ·*s*. If smaller, move it away. Repeat steps 5–6 until the best delays agree within a few lines.
+6. **Check uniformity.** Repeat the delay scan on regions of interest at the top and at the bottom of the image. If the best delay at the bottom is Δ lines *larger* than at the top, the span is Δ rows too large: park the beam Δ × 0.45 mV closer to Lower than the current Upper (type the Position) and press *Set* by Upper Limit. If smaller, move it the same amount the other way. Repeat steps 5–6 until the best delays agree within a few lines.
 7. **Check the latency.** Repeat step 5 at 10 and 40 frames/s. If the trim is the same (within ~2 lines), *L* = 7 + trim is a property of the camera: consider making it the new `LSRM_DELAY_OFFSET_LINES` and the trim zero. If the best trim changes with frame rate, the latency is not a fixed number of lines; report the numbers.
-8. **Record** the limits, *s*, *n*, the trim and the date (in this guide or the lab notes).
+8. **Record** the limits, *n*, the trim and the date (in this guide or the lab notes).
 
 ## 5. Reading a bad image
 
 | What you see (uniform sample) | Likely cause | What to do |
 |---|---|---|
 | Evenly dim over the whole image | Delay off by a constant number of lines, or Lower off by that many rows (equivalent) | Delay scan (step 5) |
-| Bright at one end, dim at the other | Span wrong: the beam drifts through the band during the frame | Step 6 |
-| One bright horizontal stripe, the rest dim | Readout direction opposite to the sweep: beam and band cross once | Swap Lower and Upper, or set `LSRM_READOUT_DIRECTION` |
+| Bright at one end, dim at the other | Span wrong: the beam drifts through the band during the frame | Re-set the limits; step 6 |
+| One bright horizontal stripe, the rest dim | Readout direction opposite to the sweep: beam and band cross once | Set Lower at the bottom edge and Upper at the top, or set `LSRM_READOUT_DIRECTION` |
 | Top rows dim, worse at high frame rates | Galvo has not settled after the flyback to Lower | Lower the frame rate |
 | Every other frame dark, or flicker | Triggers during the sweep (negative margin) or missed camera triggers | Read the log; lower the frame rate, *n* or the trim |
 | Bright, but much dimmer than DSLM at the same frame rate | Band narrower than the beam | Larger *n*, or narrow the beam (section 3) |
@@ -132,6 +121,8 @@ From stationary-beam images (Beam mapping deconvolution project, `data/analysis/
 - **The beam waits on the first row between frames** (during the dead time and the next delay): about 1.2 ms per frame at 30 frames/s and 9 ms at 10 frames/s, against about 0.4 and 1.1 ms of passing beam per row for a 4 µm beam. The top edge of the field therefore gets roughly 3–8× the light of the rest; watch for faster bleaching there. Parking the beam above the field would avoid this but needs testing on the hardware.
 - Frame rates below 5 frames/s (Δt up to 240 µs) have not been tested; the old table didn't cover them.
 - The readout direction in lightsheet mode has not been checked on Klamath. In area mode the camera reports "DIVERGE".
+- **Shadowing is worse than in DSLM.** Behind an obstruction (pigment, dense tissue) the stripe of missing excitation is partly filled in by scattered light in DSLM; LSRM rejects that light, so the shadows are darker (Sokoloff, Fig. 14). Compare LSRM and DSLM on each sample.
+- **The beam's focus may change with its y position.** Klamath has no f-theta lens, so the waist position and focus may shift as the galvo moves the beam up and down the field (Sokoloff, developer notes). All beam measurements so far (4 and 8 Dec) were at one offset (−1.270 V); a beam scan in water at three offsets (e.g. −1.6, −1.27, −0.9 V) would measure it.
 
 ## 8. Changes in December 2026
 
