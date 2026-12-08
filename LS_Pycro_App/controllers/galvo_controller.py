@@ -7,6 +7,7 @@ from PyQt5 import QtGui
 from LS_Pycro_App.hardware import Galvo, Camera, Plc, exceptions
 from LS_Pycro_App.views import GalvoDialog
 from LS_Pycro_App.utils import general_functions
+from LS_Pycro_App.utils.pycro import studio
 
 
 class GalvoController(object):
@@ -97,6 +98,12 @@ class GalvoController(object):
         validator.setTop(Galvo.settings.DELAY_TOP_LIMIT)
         validator.setDecimals(GalvoController._NUM_DECIMAL_PLACES)
         self.galvo_dialog.cam_delay_line_edit.setValidator(validator)
+
+        #the laser delay can exceed DELAY_TOP_LIMIT at low frame rates
+        validator = QtGui.QDoubleValidator()
+        validator.setBottom(Galvo.settings.DELAY_BOT_LIMIT)
+        validator.setTop(Galvo.settings.LASER_DELAY_TOP_LIMIT)
+        validator.setDecimals(GalvoController._NUM_DECIMAL_PLACES)
         self.galvo_dialog.laser_delay_line_edit.setValidator(validator)
 
         validator = QtGui.QIntValidator()
@@ -212,6 +219,28 @@ class GalvoController(object):
                     Galvo.set_lsrm_alignment_mode()
                 else:
                     Galvo.set_dslm_alignment_mode()
+
+    def _reapply_lsrm(self, camera_changed: bool):
+        """
+        Re-applies the scanning mode after an LSRM setting changed, if scanning. If the line interval or number of
+        lines changed (camera_changed), the camera is set first, then the galvo and PLC (as when scanning starts),
+        and live view is restarted if it was running (Camera.set_lsrm_mode() stops it). Hardware failures are
+        logged by handle_exception and don't escape the dialog.
+        """
+        if not self.galvo_dialog.scanning_check_box.isChecked():
+            return
+        if not (camera_changed and Galvo.settings.is_lsrm):
+            self._set_scanning_mode()
+            return
+        was_live = False
+        with contextlib.suppress(Exception):
+            was_live = bool(studio.live().is_live_mode_on())
+        with contextlib.suppress(exceptions.HardwareException):
+            Camera.set_lsrm_mode(Galvo.settings.lsrm_ili, Galvo.settings.lsrm_num_lines)
+        self._set_scanning_mode()
+        if was_live:
+            with contextlib.suppress(exceptions.HardwareException):
+                Camera.start_live_acquisition()
 
     def _scan_mode_combo_box_clicked(self):
         self._logger.info(sys._getframe().f_code.co_name.strip("_"))
@@ -383,21 +412,15 @@ class GalvoController(object):
     def _framerate_neg_button_clicked(self):
         self._logger.info(sys._getframe().f_code.co_name.strip("_"))
         Galvo.settings.lsrm_framerate -= 1
-
-        if self.galvo_dialog.scanning_check_box.isChecked():
-            self._set_scanning_mode()
-            # Chaning framerate also changes ILI, so camera must be updated.
-            Camera.set_lsrm_mode(Galvo.settings.lsrm_ili, Galvo.settings.lsrm_num_lines)
+        # Changing the frame rate also changes the line interval, so the camera must be updated too.
+        self._reapply_lsrm(camera_changed=True)
         self._update_dialog()
         Galvo.settings.write_to_config()
 
     def _framerate_pos_button_clicked(self):
         self._logger.info(sys._getframe().f_code.co_name.strip("_"))
         Galvo.settings.lsrm_framerate += 1
-
-        if self.galvo_dialog.scanning_check_box.isChecked():
-            self._set_scanning_mode()
-            Camera.set_lsrm_mode(Galvo.settings.lsrm_ili, Galvo.settings.lsrm_num_lines)
+        self._reapply_lsrm(camera_changed=True)
         self._update_dialog()
         Galvo.settings.write_to_config()
 
@@ -422,18 +445,14 @@ class GalvoController(object):
     def _laser_delay_neg_button_clicked(self):
         self._logger.info(sys._getframe().f_code.co_name.strip("_"))
         Galvo.settings.lsrm_laser_delay -= GalvoController._DELAY_STEP
-
-        if self.galvo_dialog.scanning_check_box.isChecked():
-            self._set_scanning_mode()
+        self._reapply_lsrm(camera_changed=False)
         self._update_dialog()
         Galvo.settings.write_to_config()
 
     def _laser_delay_pos_button_clicked(self):
         self._logger.info(sys._getframe().f_code.co_name.strip("_"))
         Galvo.settings.lsrm_laser_delay += GalvoController._DELAY_STEP
-
-        if self.galvo_dialog.scanning_check_box.isChecked():
-            self._set_scanning_mode()
+        self._reapply_lsrm(camera_changed=False)
         self._update_dialog()
         Galvo.settings.write_to_config()
 
@@ -515,9 +534,7 @@ class GalvoController(object):
         with contextlib.suppress(ValueError):
             if self.galvo_dialog.laser_delay_line_edit.hasAcceptableInput():
                 Galvo.settings.lsrm_laser_delay = float(self.galvo_dialog.laser_delay_line_edit.text())
-
-                if self.galvo_dialog.scanning_check_box.isChecked():
-                    self._set_scanning_mode()
+                self._reapply_lsrm(camera_changed=False)
                 Galvo.settings.write_to_config()
             else:
                 self._update_dialog()
@@ -527,10 +544,8 @@ class GalvoController(object):
         with contextlib.suppress(ValueError):
             if self.galvo_dialog.num_lines_line_edit.hasAcceptableInput():
                 Galvo.settings.lsrm_num_lines = int(self.galvo_dialog.num_lines_line_edit.text())
-
-                if self.galvo_dialog.scanning_check_box.isChecked():
-                    self._set_scanning_mode()
-                    Camera.set_lsrm_mode(Galvo.settings.lsrm_ili, Galvo.settings.lsrm_num_lines)
+                self._reapply_lsrm(camera_changed=True)
+                self._update_dialog()
                 Galvo.settings.write_to_config()
             else:
                 self._update_dialog()

@@ -291,6 +291,7 @@ class Hamamatsu(Camera):
     _TRIGGER_SOURCE_PROP = "TRIGGER SOURCE"
     _TRIGGER_ACTIVE_PROP = "TRIGGER ACTIVE"
     _ILI_PROP = "INTERNAL LINE INTERVAL"
+    _READOUT_DIRECTION_PROP = "READOUT DIRECTION"
 
     #Hamamatsu properties
     _AREA_SENSOR_MODE = "AREA"
@@ -303,13 +304,23 @@ class Hamamatsu(Camera):
     _SYNC_READOUT = "SYNCREADOUT"
     READOUT_PER_ROW_S = 9.74436*10**-6
     NUM_LINES_DELAY = 9
-    LSRM_MAX_FRAMERATE = 49
+    #Must not exceed GalvoSettings.FRAMERATE_TOP_LIMIT (40); it was 49, which the galvo settings silently capped
+    #at 40 while the PLC still pulsed at the requested rate.
+    LSRM_MAX_FRAMERATE = 40
+    #Readout direction for lightsheet readout mode, e.g. "FORWARD" or "BACKWARD" (check the values offered in
+    #Micro-Manager's Device Property Browser). It must match the galvo sweep, which runs from lsrm_lower (top of
+    #the image) to lsrm_upper (bottom). None: leave the camera's setting unchanged (it is logged on entering
+    #LSRM). When set, the previous (area-mode) direction is restored when the camera leaves LSRM.
+    LSRM_READOUT_DIRECTION = None
+    #area-mode readout direction saved per camera while in LSRM (see _set_lsrm_readout_direction())
+    _saved_readout_direction = {}
 
     @classmethod
     @handle_exception
     def set_burst_mode(cls):
         cls.stop_live_acquisition()
         cls.set_property(cls._SENSOR_MODE_PROP, cls._AREA_SENSOR_MODE)
+        cls._restore_readout_direction()
         cls.set_property(cls._TRIGGER_POLARITY_PROP, cls._NEGATIVE_POLARITY)
         cls.set_property(cls._TRIGGER_SOURCE_PROP, cls._INTERNAL_SOURCE)
         cls.set_property(cls._TRIGGER_ACTIVE_PROP, cls._EDGE_TRIGGER)
@@ -325,6 +336,7 @@ class Hamamatsu(Camera):
         """
         cls.stop_live_acquisition()
         cls.set_property(cls._SENSOR_MODE_PROP, cls._AREA_SENSOR_MODE)
+        cls._restore_readout_direction()
         cls.set_property(cls._TRIGGER_POLARITY_PROP, cls._POSITIVE_POLARITY)
         cls.set_property(cls._TRIGGER_SOURCE_PROP, cls._EXTERNAL_SOURCE)
         cls.set_property(cls._TRIGGER_ACTIVE_PROP, cls._EDGE_TRIGGER)
@@ -339,6 +351,7 @@ class Hamamatsu(Camera):
         """
         cls.stop_live_acquisition()
         cls.set_property(cls._SENSOR_MODE_PROP,cls._AREA_SENSOR_MODE)
+        cls._restore_readout_direction()
         cls.set_property(cls._TRIGGER_POLARITY_PROP, cls._POSITIVE_POLARITY)
         cls.set_property(cls._TRIGGER_SOURCE_PROP, cls._EXTERNAL_SOURCE)
         cls.set_property(cls._TRIGGER_ACTIVE_PROP, cls._SYNC_READOUT)
@@ -366,11 +379,73 @@ class Hamamatsu(Camera):
         cls.stop_live_acquisition()
         line_interval = ili*constants.S_TO_MS
         cls.set_property(cls._SENSOR_MODE_PROP, cls._LSRM_SENSOR_MODE)
+        cls._set_lsrm_readout_direction()
         cls.set_property(cls._TRIGGER_POLARITY_PROP, cls._POSITIVE_POLARITY)
         cls.set_property(cls._TRIGGER_SOURCE_PROP, cls._EXTERNAL_SOURCE)
         cls.set_property(cls._TRIGGER_ACTIVE_PROP, cls._EDGE_TRIGGER)
         cls.set_property(cls._ILI_PROP, line_interval)
         cls._apply_exposure(line_interval * int(num_lines))
+        cls._log_lsrm_state(line_interval, int(num_lines))
+
+    @classmethod
+    def _set_lsrm_readout_direction(cls):
+        """
+        If LSRM_READOUT_DIRECTION is set, sets the camera's readout direction for lightsheet readout mode, saving
+        the previous (area-mode) value for _restore_readout_direction(). Failures are logged, not raised.
+        """
+        if cls.LSRM_READOUT_DIRECTION is None:
+            return
+        try:
+            current = core.get_property(cls.CAM_NAME, cls._READOUT_DIRECTION_PROP)
+            if current != cls.LSRM_READOUT_DIRECTION:
+                cls._saved_readout_direction.setdefault(cls.CAM_NAME, current)
+                core.set_property(cls.CAM_NAME, cls._READOUT_DIRECTION_PROP, cls.LSRM_READOUT_DIRECTION)
+        except Exception as e:
+            cls._logger.warning(f"{cls.CAM_NAME}: could not set {cls._READOUT_DIRECTION_PROP} to "
+                                f"{cls.LSRM_READOUT_DIRECTION} ({e!r})")
+
+    @classmethod
+    def _restore_readout_direction(cls):
+        """Restores the readout direction saved on entering LSRM, if any. Failures are logged, not raised."""
+        previous = cls._saved_readout_direction.pop(cls.CAM_NAME, None)
+        if previous is None:
+            return
+        try:
+            core.set_property(cls.CAM_NAME, cls._READOUT_DIRECTION_PROP, previous)
+        except Exception as e:
+            cls._logger.warning(f"{cls.CAM_NAME}: could not restore {cls._READOUT_DIRECTION_PROP} to {previous} ({e!r})")
+
+    @classmethod
+    def _log_lsrm_state(cls, line_interval_ms: float, num_lines: int):
+        """
+        Logs the readout direction and the line interval the camera reports. The galvo assumes the requested line
+        interval; if the camera rounded it, the beam drifts relative to the exposing rows over a frame.
+        """
+        try:
+            direction = core.get_property(cls.CAM_NAME, cls._READOUT_DIRECTION_PROP)
+        except Exception:
+            direction = "unknown"
+        try:
+            reported = float(core.get_property(cls.CAM_NAME, cls._ILI_PROP))
+        except Exception:
+            reported = None
+        message = (f"{cls.CAM_NAME} lightsheet readout: direction {direction}; line interval requested "
+                   f"{line_interval_ms*1000:.3f} us")
+        if reported is None:
+            cls._logger.info(message)
+            return
+        message += f", camera reports {reported*1000:.3f} us"
+        #The property is shown to 0.0001 ms (0.1 us), so differences up to 0.05 us are display rounding. A real
+        #difference shifts the beam relative to the exposing rows by drift_rows over a frame.
+        drift_rows = (reported - line_interval_ms)/line_interval_ms*2048
+        if abs(reported - line_interval_ms) <= 0.00006:
+            cls._logger.info(message + " (equal within the precision shown)")
+            return
+        message += f" ({drift_rows:+.1f} rows of drift over a frame)"
+        if abs(drift_rows) > num_lines/2:
+            cls._logger.warning(message + ": more than half the band of exposing rows")
+        else:
+            cls._logger.info(message)
 
     #helpers
     @classmethod

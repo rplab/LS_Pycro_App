@@ -40,6 +40,24 @@ from LS_Pycro_App.utils.pycro import core
 
 _logger = logging.getLogger(__name__)
 
+
+def _set_lsrm_framerate(exposure: float) -> float:
+    """
+    Sets the LSRM frame rate from a requested exposure (ms), which LSRM uses as the frame period (the exposure of
+    each row is much shorter: num_lines line intervals). The rate is a whole number no higher than
+    Camera.LSRM_MAX_FRAMERATE, so the frame period can be longer than requested; triggers must come at this rate,
+    not at 1/exposure. Returns the frame period (ms).
+    """
+    #The tolerance keeps exposures rounded to 0.001 ms (e.g. 66.667 ms for 15 um/s z-stacks, 14.99993 frames/s)
+    #from losing a whole frame per second when the setter truncates to a whole number.
+    framerate = general_functions.exposure_to_frequency(exposure) + 1e-3
+    Galvo.settings.lsrm_framerate = min(framerate, Camera.LSRM_MAX_FRAMERATE)
+    period = constants.S_TO_MS/Galvo.settings.lsrm_framerate
+    if period > 1.001*exposure:
+        _logger.info(f"LSRM: requested {exposure} ms per frame; using {Galvo.settings.lsrm_framerate} frames/s "
+                     f"({period:.2f} ms per frame)")
+    return period
+
 #Channels that are acquired with both Klamath cameras at once (via the Micro-Manager MultiCamera device).
 #The channel name alone decides this; there is no separate dual-camera setting. Images from the second
 #camera are saved in a parallel "<acq type>_cam2" folder (see AcqDirectory.get_directory_cam2()).
@@ -187,10 +205,13 @@ class ImagingSequence(ABC):
             Hamamatsu2.set_exposure(exposure)
         if Camera == LS_Pycro_App.hardware.camera.Hamamatsu:
             if Galvo and Galvo.settings.is_lsrm:
-                framerate = general_functions.exposure_to_frequency(exposure)
-                Galvo.settings.lsrm_framerate = min(framerate, Camera.LSRM_MAX_FRAMERATE)
+                period = _set_lsrm_framerate(exposure)
+                Galvo.check_lsrm_timing(period, self._get_name())
                 Galvo.set_lsrm_mode()
-                Plc.set_continuous_pulses(framerate)
+                #The PLC pulses at the LSRM frame rate actually used. (It used to pulse at 1/exposure: above 40
+                #frames/s, or just below a whole number of frames/s, triggers then arrived while the galvo was still
+                #sweeping, and the beam and the camera's exposing rows fell out of step.)
+                Plc.set_continuous_pulses(Galvo.settings.lsrm_framerate)
                 Camera.set_lsrm_mode(Galvo.settings.lsrm_ili, Galvo.settings.lsrm_num_lines)
                 if self._dual_camera:
                     Hamamatsu2.set_lsrm_mode(Galvo.settings.lsrm_ili, Galvo.settings.lsrm_num_lines)
@@ -453,8 +474,12 @@ class ZStack(ImagingSequence):
             if self._dual_camera:
                 Hamamatsu2.set_exposure(exposure)
             if Galvo.settings.is_lsrm:
-                framerate = general_functions.exposure_to_frequency(exposure)
-                Galvo.settings.lsrm_framerate = min(framerate, Camera.LSRM_MAX_FRAMERATE)
+                _set_lsrm_framerate(exposure)
+                #z-stack frames are triggered by the stage (through the PLC) once per step, not at the LSRM frame
+                #rate: each LSRM frame must end before the next step's trigger.
+                Galvo.check_lsrm_timing(Plc._get_frame_interval(self._region.z_stack_step_size,
+                                                                self._adv_settings.z_stack_stage_speed),
+                                        self._get_name())
                 Galvo.set_lsrm_mode()
                 Plc.set_for_z_stack(self._region.z_stack_step_size, self._adv_settings.z_stack_stage_speed)
                 Camera.set_lsrm_mode(Galvo.settings.lsrm_ili, Galvo.settings.lsrm_num_lines)
@@ -572,10 +597,11 @@ class SpectralZStack(ZStack):
     def _pre_acquisition_hardware_init(self, exposure):
         Camera.set_exposure(exposure)
         if Galvo and Galvo.settings.is_lsrm:
-            framerate = general_functions.exposure_to_frequency(exposure)
-            Galvo.settings.lsrm_framerate = min(framerate, Camera.LSRM_MAX_FRAMERATE)
+            period = _set_lsrm_framerate(exposure)
+            Galvo.check_lsrm_timing(period, self._get_name())
             Galvo.set_lsrm_mode()
-            Plc.set_continuous_pulses(framerate)
+            #pulses at the LSRM frame rate actually used (see ImagingSequence._pre_acquisition_hardware_init())
+            Plc.set_continuous_pulses(Galvo.settings.lsrm_framerate)
             Camera.set_lsrm_mode(Galvo.settings.lsrm_ili, Galvo.settings.lsrm_num_lines)
         else:
             Camera.set_burst_mode()

@@ -87,6 +87,10 @@ This program requires:
 
 2. Run `app_start.py`
 
+### Lightsheet readout mode
+
+For confocal line detection on Klamath (Hamamatsu lightsheet readout synchronized with the galvo sweep), see [LSRM_GUIDE.md](LSRM_GUIDE.md): how the timing works, setting up, and diagnosing images.
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- LICENSE -->

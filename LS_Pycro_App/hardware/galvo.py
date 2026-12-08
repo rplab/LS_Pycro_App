@@ -30,7 +30,7 @@ to set lower and upper values of scanning range.
 Creates two analog channels in a retriggerable task so that laser scanning can be 
 externally triggered. Currently, mirrors and camera are triggered simultaneously by the PLC. Scanning frequency 
 in this mode is significantly lower than in continuous_scan() to work with the Hamamatsu Lightsheet Readout Mode.
-Please read my guide on LSRM for more information on this.
+See LSRM_GUIDE.md (repository root) for how the timing works and how to set it up.
 
 #### exit()
 
@@ -51,11 +51,13 @@ from nidaqmx.stream_writers import AnalogMultiChannelWriter
 from LS_Pycro_App.controllers.select_controller import microscope, MicroscopeConfig
 from LS_Pycro_App.hardware.exceptions_handle import handle_exception
 from LS_Pycro_App.models.galvo_settings import GalvoSettings
-from LS_Pycro_App.utils import constants
+from LS_Pycro_App.utils import constants, exceptions
 
 
 DECON_MODE_SHIFT = .01
-#mirror voltage to move laser my one pixel row (with a 40x objective at max resolution)
+#mirror voltage to move laser by one pixel row (with a 40x objective at max resolution). Nominal: the LSRM sweep
+#itself uses the limits set by the user (lsrm_lower on the first row read out, lsrm_upper on the last); this is
+#only used to check them.
 _VOLT_PER_LINE = .00045
 
 settings = GalvoSettings()
@@ -163,10 +165,11 @@ def set_lsrm_mode():
         framerate of camera in lightsheet readout mode.
 
     #### lsrm_laser_delay : float
-        laser delay in ms in lsrm()
+        delay (ms) of the galvo sweep after each trigger; computed from the line interval and number of lines
+        (GalvoSettings.LSRM_DELAY_OFFSET_LINES) plus the user trim
 
     #### lsrm_cam_delay : float
-        cam delay in ms in lsrm()
+        delay (ms) of the camera trigger after each PLC pulse
     """
     _reset_tasks()
     #Add one to samples to allow room for sample to reset laser position to start position
@@ -212,6 +215,46 @@ def set_lsrm_mode():
     if _DUAL_CAMERA_TRIGGER:
         _cam_output2.start()
     _logger.info(f"Galvo set to lsrm mode.")
+    _log_lsrm_timing()
+
+
+def check_lsrm_timing(trigger_period_ms: float, context: str = "acquisition"):
+    """
+    Raises HardwareException if, with triggers every trigger_period_ms, a trigger would arrive before the galvo
+    sweep (or camera frame) started by the previous one has ended (GalvoSettings.lsrm_timing_margin_ms()).
+    Returns the margin (ms) otherwise.
+    """
+    margin = settings.lsrm_timing_margin_ms(trigger_period_ms)
+    if margin < 0:
+        message = (f"LSRM timing ({context}): each frame needs {trigger_period_ms - margin:.2f} ms (laser delay "
+                   f"{settings.lsrm_laser_delay:.3f} ms + sweep at {settings.lsrm_framerate} frames/s with "
+                   f"{settings.lsrm_num_lines} lines), but triggers come every {trigger_period_ms:.2f} ms. Use a "
+                   "longer exposure (lower frame rate), fewer lines or a smaller laser-delay trim; for z-stacks, "
+                   "a slower stage speed or a larger step.")
+        _logger.error(message)
+        raise exceptions.HardwareException(message)
+    return margin
+
+
+def _log_lsrm_timing():
+    """Logs the LSRM timing and warns about settings that cannot work."""
+    period = constants.S_TO_MS/settings.lsrm_framerate
+    margin = settings.lsrm_timing_margin_ms(period)
+    _logger.info(f"LSRM: {settings.lsrm_framerate} frames/s; line interval {settings.lsrm_line_interval_ms*1000:.2f} us; "
+                 f"{settings.lsrm_num_lines} lines (row exposure "
+                 f"{settings.lsrm_num_lines*settings.lsrm_line_interval_ms:.3f} ms); laser delay "
+                 f"{settings.lsrm_laser_delay:.3f} ms (trim {settings.lsrm_delay_trim_lines:+.1f} lines); cam delay "
+                 f"{settings.lsrm_cam_delay:.3f} ms; sweep ends {settings.lsrm_sweep_end_ms:.2f} ms after the trigger, "
+                 f"{margin:.2f} ms before the next; scan {settings.lsrm_lower:.3f} to {settings.lsrm_upper:.3f} V")
+    if margin < 0:
+        _logger.warning("LSRM: the galvo sweep lasts longer than the frame period, so frames will be out of step. "
+                        "Lower the frame rate, the number of lines or the laser-delay trim.")
+    span = abs(settings.lsrm_upper - settings.lsrm_lower)
+    expected = _VOLT_PER_LINE*(settings.BASE_LSRM_NUM_SAMPLES - 1)
+    if abs(span - expected) > 0.1*expected:
+        _logger.warning(f"LSRM: scan limits span {span:.3f} V; about {expected:.2f} V is expected for 2048 rows "
+                        "(unless the detection optics changed). Set the lower limit with the beam on the first row "
+                        "read out (top of the image) and the upper limit with it on the last.")
 
 
 @handle_exception
@@ -270,10 +313,15 @@ def _get_focus_sample(num_samples: int):
 
 
 def _get_lsrm_scan_sample():
+    #One sample per line interval. lsrm_lower and lsrm_upper put the beam on the first and last rows (2047 rows
+    #apart), so the beam moves one row per sample; the sweep continues past the last row for the num_lines extra
+    #line intervals in which the camera's band of exposing rows finishes the frame. (The extension used to be a
+    #fixed _VOLT_PER_LINE*num_lines, which pointed the wrong way if the limits were swapped to sweep bottom to top.)
+    volt_per_line = (settings.lsrm_upper - settings.lsrm_lower)/(settings.BASE_LSRM_NUM_SAMPLES - 1)
     #append lower limit so mirror position returns to beginning. If this isn't appended, the top of the image will be
     #dark because the laser has to travel up to the position at the beginning of the frame.
     return np.append(np.linspace(settings.lsrm_lower, 
-                                 settings.lsrm_upper + _VOLT_PER_LINE*settings.lsrm_num_lines, 
+                                 settings.lsrm_upper + volt_per_line*settings.lsrm_num_lines, 
                                  settings.lsrm_num_samples), 
                                  settings.lsrm_lower)
 
